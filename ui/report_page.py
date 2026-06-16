@@ -55,6 +55,11 @@ class ReportPage(QWidget):
         self.cliente_filter = QComboBox()
         self.cliente_filter.addItem("Tutti i clienti", None)
 
+        self.sort_date_input = QComboBox()
+        self.sort_date_input.addItem("Data: recenti prima", "desc")
+        self.sort_date_input.addItem("Data: meno recenti prima", "asc")
+        self.sort_date_input.currentIndexChanged.connect(self.refresh)
+
         self.detail_checkbox = QCheckBox("Mostra dettaglio righe clienti")
         self.detail_checkbox.setChecked(True)
 
@@ -115,9 +120,11 @@ class ReportPage(QWidget):
         filters.addWidget(QLabel("Cliente"), 1, 0)
         filters.addWidget(self.cliente_filter, 1, 1, 1, 2)
         filters.addWidget(self.detail_checkbox, 1, 3, 1, 2)
-        filters.addWidget(refresh_button, 2, 1)
-        filters.addWidget(export_button, 2, 2)
-        filters.addWidget(print_button, 2, 3)
+        filters.addWidget(QLabel("Ordinamento"), 2, 0)
+        filters.addWidget(self.sort_date_input, 2, 1, 1, 2)
+        filters.addWidget(refresh_button, 3, 1)
+        filters.addWidget(export_button, 3, 2)
+        filters.addWidget(print_button, 3, 3)
 
         filters_card = QFrame()
         filters_card.setObjectName("Card")
@@ -152,9 +159,11 @@ class ReportPage(QWidget):
 
         if self.detail_checkbox.isChecked():
             rows = get_report_dettaglio(data_da, data_a, cliente_id)
+            rows = self.sort_rows_by_date(rows, "data")
             self.show_detail_rows(rows)
         else:
             rows = get_report_mensile(data_da, data_a, cliente_id)
+            rows = self.sort_rows_by_date(rows, "mese")
             self.show_monthly_rows(rows)
 
     def load_clienti(self):
@@ -208,6 +217,10 @@ class ReportPage(QWidget):
             data_a = self.data_a_input.date().toString("yyyy-MM-dd")
 
         return data_da, data_a, self.cliente_filter.currentData()
+
+    def sort_rows_by_date(self, rows, key):
+        reverse = self.sort_date_input.currentData() == "desc"
+        return sorted(rows, key=lambda row: row[key], reverse=reverse)
 
     def toggle_date_filters(self, enabled):
         self.refresh()
@@ -290,9 +303,6 @@ class ReportPage(QWidget):
             "Spes.alb.rist.",
             "Costo servizio",
             "Corrispettivo",
-            "IVA %",
-            "IVA",
-            "Totale con IVA",
         ]
         self.current_rows = [
             [
@@ -304,13 +314,10 @@ class ReportPage(QWidget):
                 self._format_money(row["spese_albergo_ristorante"]),
                 self._format_money(row["costo_servizio"]),
                 self._format_money(row["corrispettivo"]),
-                f'{row["iva_percentuale"]:.2f}%',
-                self._format_money(row["iva"]),
-                self._format_money(row["totale"]),
             ]
             for row in rows
         ]
-        self.current_rows.append(["", "", "", "", "", "", "", "", "", "", ""])
+        self.current_rows.append(["", "", "", "", "", "", "", ""])
         self.current_rows.append(
             [
                 "",
@@ -321,9 +328,6 @@ class ReportPage(QWidget):
                 self._format_money(self.current_totals["spese"]),
                 self._format_money(self.current_totals["costo_servizio"]),
                 self._format_money(self.current_totals["corrispettivo"]),
-                "",
-                "",
-                "",
             ]
         )
         self.current_rows.append(
@@ -335,19 +339,13 @@ class ReportPage(QWidget):
                 "",
                 "",
                 "",
-                "",
-                "",
                 self._format_money(self.current_totals["iva"]),
-                "",
             ]
         )
         self.current_rows.append(
             [
                 "",
                 "Totale con IVA",
-                "",
-                "",
-                "",
                 "",
                 "",
                 "",
@@ -421,6 +419,8 @@ class ReportPage(QWidget):
         document.print_(printer)
 
     def build_print_html(self):
+        column_widths = self.get_pdf_column_widths()
+        colgroup = "".join(f'<col style="width: {width};">' for width in column_widths)
         header_cells = "".join(
             f"<th>{escape(header)}</th>" for header in self.current_headers
         )
@@ -454,8 +454,10 @@ class ReportPage(QWidget):
                         color: #4b4030;
                     }}
                     table {{
+                        width: 100%;
+                        table-layout: fixed;
                         border-collapse: collapse;
-                        font-size: 9pt;
+                        font-size: 7.5pt;
                     }}
                     th {{
                         background: #17463b;
@@ -463,7 +465,11 @@ class ReportPage(QWidget):
                     }}
                     td, th {{
                         border: 1px solid #d7cfbf;
-                        padding: 5px;
+                        padding: 3px;
+                        vertical-align: top;
+                    }}
+                    td {{
+                        word-wrap: break-word;
                     }}
                     tr:nth-child(even) {{
                         background: #f8f4ec;
@@ -479,12 +485,27 @@ class ReportPage(QWidget):
                 <h1>Report interventi</h1>
                 <p class="summary">Report interventi clienti</p>
                 <table border="1" cellspacing="0" cellpadding="4" width="100%">
+                    <colgroup>{colgroup}</colgroup>
                     <thead><tr>{header_cells}</tr></thead>
                     <tbody>{row_html}</tbody>
                 </table>
             </body>
         </html>
         """
+
+    def get_pdf_column_widths(self):
+        if self.current_headers == [
+            "Data",
+            "Cliente",
+            "Note",
+            "KM",
+            "Gasolio",
+            "Spes.alb.rist.",
+            "Costo servizio",
+            "Corrispettivo",
+        ]:
+            return ["8%", "22%", "30%", "6%", "8%", "8%", "9%", "9%"]
+        return [f"{100 / len(self.current_headers):.2f}%"] * len(self.current_headers)
 
     def _format_money(self, value):
         return f"EUR {value:.2f}"
