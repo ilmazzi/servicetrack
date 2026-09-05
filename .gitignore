@@ -4,7 +4,8 @@ __pycache__/
 *.py[cod]
 build/
 dist/
-installer/*.exe
+installer/*
+!installer/ServiceTrackSetup.exe
 *.sqlite
 .idea/
 .vscode/
