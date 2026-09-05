@@ -11,9 +11,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ui.aziende_page import AziendePage
 from ui.clienti_page import ClientiPage
 from ui.dashboard_page import DashboardPage
 from ui.interventi_page import InterventiPage
+from ui.liste_page import ListePage
 from ui.report_page import ReportPage
 
 
@@ -28,14 +30,25 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.pages.setObjectName("Pages")
 
+        self.liste_page = ListePage()
+        self.interventi_page = InterventiPage()
+        self.report_page = ReportPage()
         self.page_widgets = [
             DashboardPage(),
+            AziendePage(),
             ClientiPage(),
-            InterventiPage(),
-            ReportPage(),
+            self.liste_page,
+            self.interventi_page,
+            self.report_page,
         ]
         for page in self.page_widgets:
             self.pages.addWidget(page)
+
+        self.liste_page.set_open_lista_callback(self.open_lista)
+        self.interventi_page.set_callbacks(
+            lambda: self.switch_page(3),
+            self.create_lista_from_interventi,
+        )
 
         self.nav_buttons = []
         sidebar = self.create_sidebar()
@@ -67,7 +80,7 @@ class MainWindow(QMainWindow):
 
         brand = QLabel("Service\nTrack")
         brand.setObjectName("BrandTitle")
-        brand_subtitle = QLabel("Controllo clienti e spese")
+        brand_subtitle = QLabel("Controllo aziende, clienti e spese")
         brand_subtitle.setObjectName("BrandSubtitle")
 
         layout.addWidget(brand)
@@ -76,8 +89,10 @@ class MainWindow(QMainWindow):
 
         items = [
             ("Dashboard", QStyle.StandardPixmap.SP_ComputerIcon),
+            ("Aziende", QStyle.StandardPixmap.SP_DirIcon),
             ("Clienti", QStyle.StandardPixmap.SP_DirHomeIcon),
-            ("Interventi", QStyle.StandardPixmap.SP_FileDialogListView),
+            ("Liste", QStyle.StandardPixmap.SP_FileDialogListView),
+            ("Interventi", QStyle.StandardPixmap.SP_FileIcon),
             ("Report", QStyle.StandardPixmap.SP_FileDialogDetailedView),
         ]
 
@@ -109,6 +124,15 @@ class MainWindow(QMainWindow):
         widget = self.pages.widget(index)
         if hasattr(widget, "refresh"):
             widget.refresh()
+
+    def open_lista(self, lista_id):
+        self.interventi_page.set_lista(lista_id)
+        self.report_page.set_lista(lista_id)
+        self.switch_page(4)
+
+    def create_lista_from_interventi(self):
+        self.switch_page(3)
+        self.liste_page.create_lista()
 
 
 APP_STYLE = """

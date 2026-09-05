@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QStyle,
@@ -24,16 +25,110 @@ from database import (
     add_intervento,
     delete_intervento,
     get_intervento,
+    get_lista,
+    list_aziende,
     list_clienti,
     list_interventi,
     update_intervento,
+    update_lista,
 )
+from ui.filter_utils import refill_editable_combo
+from ui.lista_export import export_lista_excel, export_lista_pdf, print_lista
 
 
 class InterventiPage(QWidget):
     def __init__(self):
         super().__init__()
         self.editing_intervento_id = None
+        self.lista_id = None
+        self.open_liste_callback = None
+        self.new_lista_callback = None
+
+        self.title = QLabel("Interventi")
+        self.title.setObjectName("PageTitle")
+        self.subtitle = QLabel("Apri una lista per aggiungere o modificare gli interventi.")
+        self.subtitle.setObjectName("PageSubtitle")
+
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self._create_empty_state())
+        self.pages.addWidget(self._create_editor())
+
+        layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        layout.addWidget(self.title)
+        layout.addWidget(self.subtitle)
+        layout.addWidget(self.pages, 1)
+        self.setLayout(layout)
+
+        for widget in (
+            self.gasolio_input,
+            self.spese_input,
+            self.costo_servizio_input,
+            self.iva_percentuale_input,
+        ):
+            widget.valueChanged.connect(self.update_totals_preview)
+
+        self.km_input.valueChanged.connect(self.update_gasolio_from_km)
+        self.gasolio_tariffa_input.valueChanged.connect(self.update_gasolio_from_km)
+        self.update_gasolio_from_km()
+        self.update_totals_preview()
+        self.show_empty_state()
+
+    def set_callbacks(self, open_liste_callback, new_lista_callback):
+        self.open_liste_callback = open_liste_callback
+        self.new_lista_callback = new_lista_callback
+
+    def set_lista(self, lista_id):
+        self.lista_id = lista_id
+        self.clear_form()
+        self.refresh()
+
+    def _create_empty_state(self):
+        card = QFrame()
+        card.setObjectName("Card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(24, 28, 24, 28)
+        layout.setSpacing(12)
+
+        message = QLabel(
+            "Nessuna lista aperta.\nCrea una nuova lista oppure aprine una gia' salvata."
+        )
+        message.setObjectName("PageSubtitle")
+
+        new_button = QPushButton("Nuova lista")
+        new_button.setObjectName("PrimaryButton")
+        new_button.clicked.connect(self._create_new_lista)
+
+        open_button = QPushButton("Vai alle liste")
+        open_button.setObjectName("SecondaryButton")
+        open_button.clicked.connect(self._go_to_liste)
+
+        actions = QHBoxLayout()
+        actions.addWidget(new_button)
+        actions.addWidget(open_button)
+        actions.addStretch()
+
+        layout.addWidget(message)
+        layout.addLayout(actions)
+        layout.addStretch()
+        return card
+
+    def _create_editor(self):
+        self.nome_input = QLineEdit()
+        self.nome_input.editingFinished.connect(self.save_lista_details)
+
+        self.azienda_input = QComboBox()
+        self.azienda_input.setEditable(True)
+        self.azienda_input.activated.connect(self.save_lista_details)
+        self.azienda_input.lineEdit().editingFinished.connect(self.save_lista_details)
+
+        self.deduction_input = QDoubleSpinBox()
+        self.deduction_input.setDecimals(2)
+        self.deduction_input.setMaximum(999999)
+        self.deduction_input.setPrefix("EUR ")
+        self.deduction_input.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.deduction_input.editingFinished.connect(self.save_lista_details)
 
         self.data_input = QDateEdit()
         self.data_input.setDate(QDate.currentDate())
@@ -116,12 +211,34 @@ class InterventiPage(QWidget):
         )
         delete_button.clicked.connect(self.delete_selected_intervento)
 
-        refresh_button = QPushButton("Aggiorna")
-        refresh_button.setObjectName("SecondaryButton")
-        refresh_button.setIcon(
-            self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload)
-        )
-        refresh_button.clicked.connect(self.refresh)
+        back_button = QPushButton("Tutte le liste")
+        back_button.setObjectName("SecondaryButton")
+        back_button.clicked.connect(self._go_to_liste)
+
+        print_button = QPushButton("Stampa")
+        print_button.setObjectName("SecondaryButton")
+        print_button.clicked.connect(self.print_current_lista)
+
+        pdf_button = QPushButton("Esporta PDF")
+        pdf_button.setObjectName("SecondaryButton")
+        pdf_button.clicked.connect(self.export_current_pdf)
+
+        excel_button = QPushButton("Esporta Excel")
+        excel_button.setObjectName("SecondaryButton")
+        excel_button.clicked.connect(self.export_current_excel)
+
+        header = QGridLayout()
+        header.setHorizontalSpacing(12)
+        header.setVerticalSpacing(8)
+        header.setColumnStretch(1, 1)
+        header.setColumnStretch(3, 1)
+        header.addWidget(QLabel("Nome lista"), 0, 0)
+        header.addWidget(self.nome_input, 0, 1)
+        header.addWidget(QLabel("Azienda"), 0, 2)
+        header.addWidget(self.azienda_input, 0, 3)
+        header.addWidget(QLabel("Sottrai dal totale"), 1, 0)
+        header.addWidget(self.deduction_input, 1, 1)
+        header.addWidget(back_button, 1, 3)
 
         form = QGridLayout()
         form.setHorizontalSpacing(12)
@@ -158,56 +275,39 @@ class InterventiPage(QWidget):
         actions.addWidget(self.save_button)
         actions.addWidget(self.cancel_edit_button)
         actions.addWidget(delete_button)
-        actions.addWidget(refresh_button)
 
         form_card = QFrame()
         form_card.setObjectName("Card")
         form_card_layout = QVBoxLayout(form_card)
         form_card_layout.setContentsMargins(14, 14, 14, 14)
         form_card_layout.setSpacing(10)
+        form_card_layout.addLayout(header)
         form_card_layout.addLayout(form)
         form_card_layout.addLayout(actions)
 
-        title = QLabel("Interventi clienti")
-        title.setObjectName("PageTitle")
-        subtitle = QLabel("Spese intervento e calcolo automatico IVA.")
-        subtitle.setObjectName("PageSubtitle")
+        table_controls = QHBoxLayout()
+        table_controls.addWidget(QLabel("Ordinamento"))
+        table_controls.addWidget(self.sort_date_input)
+        table_controls.addStretch()
+        table_controls.addWidget(print_button)
+        table_controls.addWidget(pdf_button)
+        table_controls.addWidget(excel_button)
 
         table_card = QFrame()
         table_card.setObjectName("Card")
         table_card_layout = QVBoxLayout(table_card)
         table_card_layout.setContentsMargins(14, 14, 14, 14)
         table_card_layout.setSpacing(10)
-        table_controls = QHBoxLayout()
-        table_controls.addWidget(QLabel("Ordinamento"))
-        table_controls.addWidget(self.sort_date_input)
-        table_controls.addStretch()
         table_card_layout.addLayout(table_controls)
         table_card_layout.addWidget(self.table)
 
-        layout = QVBoxLayout()
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
-        layout.addWidget(title)
-        layout.addWidget(subtitle)
-        layout.addWidget(form_card)
-        layout.addWidget(table_card, 1)
-        self.setLayout(layout)
-
-        for widget in (
-            self.gasolio_input,
-            self.spese_input,
-            self.costo_servizio_input,
-            self.iva_percentuale_input,
-        ):
-            widget.valueChanged.connect(self.update_totals_preview)
-
-        self.km_input.valueChanged.connect(self.update_gasolio_from_km)
-        self.gasolio_tariffa_input.valueChanged.connect(self.update_gasolio_from_km)
-
-        self.refresh()
-        self.update_gasolio_from_km()
-        self.update_totals_preview()
+        editor = QWidget()
+        editor_layout = QVBoxLayout(editor)
+        editor_layout.setContentsMargins(0, 0, 0, 0)
+        editor_layout.setSpacing(10)
+        editor_layout.addWidget(form_card)
+        editor_layout.addWidget(table_card, 1)
+        return editor
 
     def _create_number_input(self, decimals=2, maximum=999999):
         spinbox = QDoubleSpinBox()
@@ -221,45 +321,72 @@ class InterventiPage(QWidget):
         spinbox.setPrefix("EUR ")
         return spinbox
 
-    def update_totals_preview(self):
-        gasolio = self.gasolio_input.value()
-        spese = self.spese_input.value()
-        costo_servizio = self.costo_servizio_input.value()
-        iva_percentuale = self.iva_percentuale_input.value()
+    def _go_to_liste(self):
+        if self.open_liste_callback:
+            self.open_liste_callback()
 
-        corrispettivo = round(gasolio + spese + costo_servizio, 2)
-        iva_importo = round(corrispettivo * iva_percentuale / 100, 2)
-        totale = round(corrispettivo + iva_importo, 2)
+    def _create_new_lista(self):
+        if self.new_lista_callback:
+            self.new_lista_callback()
 
-        self.corrispettivo_label.setText(f"EUR {corrispettivo:.2f}")
-        self.iva_importo_label.setText(f"EUR {iva_importo:.2f}")
-        self.totale_label.setText(f"EUR {totale:.2f}")
-
-    def update_gasolio_from_km(self):
-        gasolio = round(self.km_input.value() * self.gasolio_tariffa_input.value(), 2)
-        self.gasolio_input.setValue(gasolio)
+    def show_empty_state(self):
+        self.pages.setCurrentIndex(0)
+        self.title.setText("Interventi")
+        self.subtitle.setText("Apri una lista per aggiungere o modificare gli interventi.")
 
     def refresh(self):
-        self.load_clienti()
+        if self.lista_id is None:
+            self.show_empty_state()
+            return
+
+        lista = get_lista(self.lista_id)
+        if lista is None:
+            self.lista_id = None
+            self.show_empty_state()
+            return
+
+        self.pages.setCurrentIndex(1)
+        self.title.setText(lista["nome"])
+        self.subtitle.setText(f"Lista interventi per {lista['azienda']}.")
+        self.nome_input.blockSignals(True)
+        self.deduction_input.blockSignals(True)
+        self.nome_input.setText(lista["nome"])
+        self.deduction_input.setValue(float(lista["detrazione"] or 0))
+        self.nome_input.blockSignals(False)
+        self.deduction_input.blockSignals(False)
+        refill_editable_combo(self.azienda_input, list_aziende())
+        refill_editable_combo(self.cliente_input, list_clienti())
+        self.azienda_input.setCurrentText(lista["azienda"])
         self.load_interventi()
 
-    def load_clienti(self):
-        current_text = self.cliente_input.currentText()
-        self.cliente_input.blockSignals(True)
-        self.cliente_input.clear()
-        for cliente in list_clienti():
-            self.cliente_input.addItem(cliente["ragione_sociale"], cliente["id"])
-        self.cliente_input.setCurrentText(current_text)
-        self.cliente_input.blockSignals(False)
+    def save_lista_details(self):
+        if self.lista_id is None:
+            return
+        try:
+            update_lista(
+                self.lista_id,
+                self.nome_input.text(),
+                self.deduction_input.value(),
+                self.azienda_input.currentText(),
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Lista non valida", str(exc))
+            return
+        lista = get_lista(self.lista_id)
+        if lista:
+            self.title.setText(lista["nome"])
+            self.subtitle.setText(f"Lista interventi per {lista['azienda']}.")
 
-    def load_interventi(self):
-        interventi = list_interventi()
+    def _sorted_interventi(self):
         reverse = self.sort_date_input.currentData() == "desc"
-        interventi = sorted(
-            interventi,
+        return sorted(
+            list_interventi(lista_id=self.lista_id),
             key=lambda intervento: (intervento["data"], intervento["id"]),
             reverse=reverse,
         )
+
+    def load_interventi(self):
+        interventi = self._sorted_interventi()
         self.table.setRowCount(len(interventi))
 
         for row_index, intervento in enumerate(interventi):
@@ -275,14 +402,31 @@ class InterventiPage(QWidget):
                 self._format_money(intervento["iva_importo"]),
                 self._format_money(intervento["totale"]),
             ]
-
             for column_index, value in enumerate(values):
-                item = QTableWidgetItem(value)
+                item = QTableWidgetItem(value or "")
                 if column_index == 0:
                     item.setData(Qt.UserRole, intervento["id"])
                 self.table.setItem(row_index, column_index, item)
 
+    def update_totals_preview(self):
+        gasolio = self.gasolio_input.value()
+        spese = self.spese_input.value()
+        costo_servizio = self.costo_servizio_input.value()
+        iva_percentuale = self.iva_percentuale_input.value()
+        corrispettivo = round(gasolio + spese + costo_servizio, 2)
+        iva_importo = round(corrispettivo * iva_percentuale / 100, 2)
+        totale = round(corrispettivo + iva_importo, 2)
+        self.corrispettivo_label.setText(f"EUR {corrispettivo:.2f}")
+        self.iva_importo_label.setText(f"EUR {iva_importo:.2f}")
+        self.totale_label.setText(f"EUR {totale:.2f}")
+
+    def update_gasolio_from_km(self):
+        gasolio = round(self.km_input.value() * self.gasolio_tariffa_input.value(), 2)
+        self.gasolio_input.setValue(gasolio)
+
     def save_intervento(self):
+        if self.lista_id is None:
+            return
         cliente = self.cliente_input.currentText().strip()
         if not cliente:
             QMessageBox.warning(self, "Cliente mancante", "Inserisci il cliente.")
@@ -298,12 +442,10 @@ class InterventiPage(QWidget):
             self.costo_servizio_input.value(),
             self.iva_percentuale_input.value(),
         )
-
         if self.editing_intervento_id is None:
-            add_intervento(*values)
+            add_intervento(self.lista_id, *values)
         else:
             update_intervento(self.editing_intervento_id, *values)
-
         self.clear_form()
         self.refresh()
 
@@ -311,7 +453,6 @@ class InterventiPage(QWidget):
         selected_row = self.table.currentRow()
         if selected_row < 0:
             return
-
         item = self.table.item(selected_row, 0)
         intervento_id = item.data(Qt.UserRole)
         intervento = get_intervento(intervento_id)
@@ -358,7 +499,6 @@ class InterventiPage(QWidget):
                 "Seleziona un intervento da eliminare.",
             )
             return
-
         item = self.table.item(selected_row, 0)
         intervento_id = item.data(Qt.UserRole)
         confirm = QMessageBox.question(
@@ -382,6 +522,21 @@ class InterventiPage(QWidget):
         self.iva_percentuale_input.setValue(22)
         self.update_totals_preview()
         self.reset_edit_state()
+
+    def print_current_lista(self):
+        if self.lista_id:
+            self.save_lista_details()
+            print_lista(self, self.lista_id)
+
+    def export_current_pdf(self):
+        if self.lista_id:
+            self.save_lista_details()
+            export_lista_pdf(self, self.lista_id)
+
+    def export_current_excel(self):
+        if self.lista_id:
+            self.save_lista_details()
+            export_lista_excel(self, self.lista_id)
 
     def _format_money(self, value):
         return f"EUR {value:.2f}"
